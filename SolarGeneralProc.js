@@ -425,20 +425,118 @@ function push5minData(){
 	http2.send()
 }
 
-function push5yrhoursData(){
-	//push quantity into the 5yrhours RRA data
-	//produced this day so it must be in the RRA of next hour 00 mins
-	var nexthour = new Date();
-	nexthour.setMinutes (nexthour.getMinutes() + 60);  //60 minutes extra
-	nexthour.setSeconds(0); //round to full hour
-	nexthour.setMinutes(0); //round to full hour
-	var http3 = new XMLHttpRequest()
-	var url3 = "http://localhost/hcb_rrd?action=setRrdData&loggerName=elec_solar_quantity&rra=5yrhours&samples=%7B%22" + parseInt(nexthour.getTime()/1000)+ "%22%3A" + parseInt(totalValue) + "%7D"
-	http3.open("GET", url3, true)
-	http3.send()
+// Keep the last accepted sample in memory, and remember the completed hour
+// until its RRD value is verified. Recovery does not depend on minutes 0-4.
+// This is intentionally scoped to the hourly solar quantity archive.
+var hourlyLastSample = null
+var hourlyPending = []
+var hourlyQueued = null
+var hourlyBusy = false
+var hourlyRunStarted = 0
+var hourlyRunId = 0
+var hourlyActiveRequest = null
+
+function hourlySamplePresent(csv, timestamp, value) {
+    var rows = String(csv).split("\n")
+    for (var i = 0; i < rows.length; i++) {
+        var fields = rows[i].split(",")
+        if (fields.length === 2 && Number(fields[0]) === timestamp &&
+            String(fields[1]).trim() !== "" && Number(fields[1]) === value)
+            return true
+    }
+    return false
 }
 
-	
+function hourlyWriteAndVerify(timestamp, value, runId, done) {
+    var samples = {}
+    samples[String(timestamp)] = value
+    var base = "http://localhost/hcb_rrd?"
+    var archive = "&loggerName=elec_solar_quantity&rra=5yrhours"
+    function request(url, callback) {
+        var xhr = new XMLHttpRequest()
+        hourlyActiveRequest = xhr
+        xhr.open("GET", url, true)
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== 4 || runId !== hourlyRunId) return
+            hourlyActiveRequest = null
+            callback(xhr.status === 200, xhr.responseText)
+        }
+        try { xhr.send() } catch (e) {
+            if (runId === hourlyRunId) {
+                hourlyActiveRequest = null
+                callback(false, "")
+            }
+        }
+    }
+    request(base + "action=setRrdData" + archive + "&samples=" +
+        encodeURIComponent(JSON.stringify(samples)), function(ok) {
+        if (!ok) { done(false); return }
+        request(base + "action=getRrdData.csv" + archive + "&from=" + (timestamp - 60),
+            function(readOK, csv) { done(readOK && hourlySamplePresent(csv, timestamp, value)) })
+    })
+}
+
+function hourlyRunWrites() {
+    if (hourlyBusy || !hourlyQueued) return
+    var item = hourlyQueued
+    hourlyQueued = null
+    hourlyBusy = true
+    hourlyRunStarted = new Date().getTime()
+    var runId = ++hourlyRunId
+    function finish() {
+        if (runId !== hourlyRunId) return
+        hourlyBusy = false
+        hourlyRunWrites()
+    }
+    // Preserve the established future-bin convention. Complete that write
+    // before recovering the previous boundary.
+    hourlyWriteAndVerify(item.hour + 3600, item.value, runId, function(ok) {
+        if (!ok) console.log("SolarPanel hourly future bin not verified: " + (item.hour + 3600))
+        if (hourlyPending.length === 0) { finish(); return }
+        var pending = hourlyPending[0]
+        hourlyWriteAndVerify(pending.timestamp, pending.value, runId, function(restored) {
+            if (restored) {
+                var index = hourlyPending.indexOf(pending)
+                if (index >= 0) hourlyPending.splice(index, 1)
+            }
+            else console.log("SolarPanel hourly recovery pending: " + pending.timestamp)
+            finish()
+        })
+    })
+}
+
+function push5yrhoursData(sampleMs, value) {
+    if (typeof sampleMs !== "number" || !isFinite(sampleMs) || sampleMs < 0 ||
+        typeof value !== "number" || !isFinite(value) || value < 0 ||
+        Math.floor(value) !== value) return
+    var hour = Math.floor(sampleMs / 3600000) * 3600
+    if (hourlyLastSample && sampleMs < hourlyLastSample.sampleMs) return
+    if (hourlyLastSample && hour > hourlyLastSample.hour) {
+        // Restore only the last observed hour, using its last valid sample,
+        // not energy observed after the boundary. Never fill unobserved hours.
+        hourlyPending.push({timestamp: hourlyLastSample.hour + 3600,
+            value: hourlyLastSample.value})
+        // Bound memory if the database is unavailable for days.
+        if (hourlyPending.length > 24) {
+            console.log("SolarPanel hourly recovery queue full; dropping oldest unverified bin")
+            hourlyPending.shift()
+        }
+    }
+    hourlyLastSample = {hour: hour, sampleMs: sampleMs, value: value}
+    hourlyQueued = {hour: hour, value: value}
+    // An unresponsive local request must not lock hourly writing forever.
+    // Invalidate its callbacks before aborting and retry the pending bin.
+    if (hourlyBusy && new Date().getTime() - hourlyRunStarted > 120000) {
+        hourlyRunId++
+        hourlyBusy = false
+        var stale = hourlyActiveRequest
+        hourlyActiveRequest = null
+        try { if (stale) stale.abort() } catch (ignore) {}
+    }
+    hourlyRunWrites()
+}
+
+
 function push10yrdaysData(){
 	//push quantity into the 10yrdays RRA data
 	//produced this day so it must be in the RRA of tomorrow 00:00 + offset
