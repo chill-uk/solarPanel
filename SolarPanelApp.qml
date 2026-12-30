@@ -286,7 +286,7 @@ App {
 				if (debugOutput) console.log("*********SolarPanel parsed total:" + totalValue)
 				if (debugOutput) console.log("*********SolarPanel parsed yesterdayTotal: " + yesterdayTotal)
 				if (debugOutput) console.log("*********SolarPanel parsed totalValue: " + totalValue)
-				doData()
+				doData(true)
 			}
 			if (v8 == "error"){
 				//currentPower = inverter1CurrentPower
@@ -296,7 +296,7 @@ App {
 				totalValue = v1
 				if (typeof v2 != 'undefined') todayValue = v2
 
-				doData()
+				doData(false)
 			}
 		}
 	}
@@ -306,9 +306,9 @@ App {
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	
-    function doData(){
+    function doData(validHourlySample){
 	
-		doEachtimeStuff()
+		doEachtimeStuff(validHourlySample)
 			
 		if (dtime>=500 & dtime<2300){  //it is daytime
 			doOnlyDuringDayTimeStuff()
@@ -330,7 +330,7 @@ App {
 /////////////////////////////////////////WRITE 5MIN   DATA/////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////Each time data was received      /////////////////////////////////////////////////////////////////////////////////
 	
-	function doEachtimeStuff(){
+	function doEachtimeStuff(validHourlySample){
 
 		//write data
 		var ownusage = (parseInt(parseInt(currentPower) + parseInt(currentUsage) - parseInt(currentPowerProd)))
@@ -349,7 +349,7 @@ App {
 		fiveminuteValuesProd = newArrayProd
 
 		SolarGeneral.push5minData()		//push current 5 minutes into the array for the RRA  flow
-		SolarGeneral.push5yrhoursData()	//push quantity into the 5yrhours RRA data
+		if (validHourlySample) SolarGeneral.push5yrhoursData(new Date().getTime(), Number(totalValue)) // validated hourly sample
 		SolarGeneral.push10yrdaysData() //push quantity into the 10yrdays RRA data
 		
 	}
@@ -416,20 +416,8 @@ App {
 		solarPanel_lastWrite.write(dday + "-" + month)
 		
 	
-		//it seems like the last hour is deleted when the new hour is set (dunno why) so we just set the previos hour again.
-		//push quantity into the 5yrhours RRA data
-		//produced this day so it must be in the RRA of next hour 00 mins
-		var thishour = new Date();
-		if (debugOutput) console.log("*********SolarPanel thishour: " + thishour.toString())
-		thishour.setSeconds(0); //round to full hour
-		thishour.setMinutes(0); //round to full hour
-		if (debugOutput) console.log("*********SolarPanel thishour: " + thishour.toString())
-		if (debugOutput) console.log("*********SolarPanel thishour unixTime : " + parseInt(thishour.getTime()/1000))
-		var http3 = new XMLHttpRequest()
-		var url3 = "http://localhost/hcb_rrd?action=setRrdData&loggerName=elec_solar_quantity&rra=5yrhours&samples=%7B%22" + parseInt(thishour.getTime()/1000)+ "%22%3A" + parseInt(totalValue) + "%7D"
-		if (debugOutput) console.log("*********SolarPanel url3 : " + url3)
-		http3.open("GET", url3, true)
-		http3.send()
+		// Hourly RRD recovery is handled by SolarGeneral.push5yrhoursData.
+		// This function retains the original hourly graph-file saving only.
 	}
 
 /////////////////////////////////////////WRITE DAILY DATA/////////////////////////////////////////////////////////////////////////////////////////////////
